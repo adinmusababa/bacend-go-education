@@ -150,9 +150,9 @@ func (h *userHandlerImpl) UpdateProfileImage(c *gin.Context) {
 		return
 	}
 
-	profileURL = fmt.Sprintf("%s/uploads/profile_images/%s", h.baseURL, uniqueFileName)
+	profileURL = fmt.Sprintf("/uploads/profile_images/%s", uniqueFileName)
 
-	log.Printf("User %d uploaded file: %s. Stored at: %s. Public URL: %s", userID, file.Filename, filePath, profileURL)
+	log.Printf("User %d uploaded file: %s. Stored at: %s. Relative URL: %s", userID, file.Filename, filePath, profileURL)
 
 	err = h.userService.UpdateProfileURL(c.Request.Context(), userID, profileURL)
 	if err != nil {
@@ -162,6 +162,84 @@ func (h *userHandlerImpl) UpdateProfileImage(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "Profile image updated successfully", "profile_url": profileURL})
+}
+
+func (h *userHandlerImpl) UpdateProfile(c *gin.Context) {
+	claims, exists := utils.GetCurrentUserClaims(c)
+	if !exists {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "User claims not found in context. Authentication required."})
+		return
+	}
+	userID := claims.UserID
+
+	ctx := c.Request.Context()
+
+	// Get existing user data
+	user, err := h.userService.GetUserByID(ctx, userID)
+	if err != nil {
+		log.Printf("Error getting user %d: %v", userID, err)
+		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
+		return
+	}
+
+	// Get name from form data (optional)
+	name := c.PostForm("name")
+	if name == "" {
+		name = user.Name
+	}
+
+	profileURL := user.ProfileURL
+
+	// Try to get file (optional) — handle missing file gracefully
+	file, err := c.FormFile("profile_image")
+	if err == nil && file != nil {
+		// File exists, save it
+		uploadDir := "./uploads/profile_images"
+
+		if _, err := os.Stat(uploadDir); os.IsNotExist(err) {
+			err = os.MkdirAll(uploadDir, 0755)
+			if err != nil {
+				log.Printf("Failed to create upload directory %s: %v", uploadDir, err)
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create upload directory"})
+				return
+			}
+		}
+
+		fileExtension := filepath.Ext(file.Filename)
+		newUUID := uuid.New().String()
+
+		cleanedFilename := utils.SanitizeFilename(file.Filename)
+		baseFilename := strings.TrimSuffix(cleanedFilename, fileExtension)
+
+		uniqueFileName := fmt.Sprintf("%s_%s%s", newUUID, baseFilename, fileExtension)
+		filePath := fmt.Sprintf("%s/%s", uploadDir, uniqueFileName)
+
+		if err := c.SaveUploadedFile(file, filePath); err != nil {
+			log.Printf("Failed to save uploaded file %s: %v", filePath, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save profile image", "details": err.Error()})
+			return
+		}
+
+		profileURL = fmt.Sprintf("/uploads/profile_images/%s", uniqueFileName)
+		log.Printf("User %d uploaded file: %s. Stored at: %s. Relative URL: %s", userID, file.Filename, filePath, profileURL)
+	} else {
+		// No file provided or error reading file (but that's ok — it's optional)
+		log.Printf("No profile image file provided for user %d (or optional field missing)", userID)
+	}
+
+	// Update user profile (name and/or profile URL) using new service method
+	if err := h.userService.UpdateUserProfile(ctx, userID, name, profileURL); err != nil {
+		log.Printf("Error updating user profile for user %d: %v", userID, err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update profile", "details": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"message":     "Profile updated successfully",
+		"id":          userID,
+		"name":        name,
+		"profile_url": profileURL,
+	})
 }
 
 func (h *userHandlerImpl) GetStudentSummary(c *gin.Context) {
@@ -256,4 +334,45 @@ func (h *userHandlerImpl) DeleteUser(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("User with ID %d deleted successfully", userID)})
+}
+
+func (h *userHandlerImpl) UpdateUser(c *gin.Context) {
+	idParam := c.Param("id")
+	userID, err := strconv.ParseInt(idParam, 10, 64)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid user ID format", "details": err.Error()})
+		return
+	}
+
+	var req dto.UpdateUserRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body or validation failed", "details": err.Error()})
+		return
+	}
+
+	user := &models.User{
+		ID:       userID,
+		Name:     req.Name,
+		Email:    req.Email,
+		Class:    req.Class,
+		Birthday: req.Birthday,
+	}
+
+	// Password optional: only set if provided (service will hash it)
+	if req.Password != "" {
+		user.Password = req.Password
+	}
+
+	ctx := c.Request.Context()
+
+	if err := h.userService.UpdateUser(ctx, user); err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			c.JSON(http.StatusNotFound, gin.H{"error": fmt.Sprintf("User with ID %d not found", userID)})
+			return
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update user", "details": err.Error()})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"message": "User updated successfully"})
 }

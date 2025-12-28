@@ -43,10 +43,20 @@ func InitRouter(db *sqlx.DB, cfg *config.Config) *gin.Engine {
 
 	api := r.Group("/api/v1")
 	{
+		// Debug endpoint to check file serving
+		api.GET("/debug/files", func(c *gin.Context) {
+			c.JSON(200, gin.H{
+				"message": "Files should be served from /uploads path",
+				"example": "GET /uploads/profile_images/filename.jpg",
+			})
+		})
+
 		users := api.Group("/users")
 		{
 			users.POST("", userHandler.CreateMahasiswa)
+			users.PUT("/:id", authMiddleware.Auth(), authMiddleware.RequireRole("admin"), userHandler.UpdateUser)
 			users.GET("/profile", authMiddleware.Auth(), userHandler.GetProfile)
+			users.PUT("/profile", authMiddleware.Auth(), userHandler.UpdateProfile)
 			users.POST("/profile/image", authMiddleware.Auth(), userHandler.UpdateProfileImage)
 			users.GET("/summary/students", authMiddleware.Auth(), authMiddleware.RequireRole("admin"), userHandler.GetStudentSummary)
 			users.GET("/summary/admins", authMiddleware.Auth(), authMiddleware.RequireRole("admin"), userHandler.GetAdminSummary)

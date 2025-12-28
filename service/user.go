@@ -11,9 +11,11 @@ import (
 
 type UserService interface {
 	CreateUser(ctx context.Context, user *models.User) error
+	UpdateUser(ctx context.Context, user *models.User) error
 	Login(ctx context.Context, email, password string) (string, error)
 	GetUserByID(ctx context.Context, id int64) (*dto.UserResponse, error)
 	UpdateProfileURL(ctx context.Context, userID int64, profileURL string) error
+	UpdateUserProfile(ctx context.Context, userID int64, name string, profileURL string) error
 	GetOverallStudentSummary(ctx context.Context) (*dto.StudentSummary, error)
 	CreateAdmin(ctx context.Context, user *models.User) error
 	GetMahasiswaUsers(ctx context.Context) ([]*dto.UserResponse, error)
@@ -243,4 +245,64 @@ func (s *userServiceImpl) GetMahasiswaUsers(ctx context.Context) ([]*dto.UserRes
 	}
 
 	return mahasiswaResponses, nil
+}
+
+func (s *userServiceImpl) UpdateUser(ctx context.Context, user *models.User) error {
+	if user.ID == 0 {
+		return fmt.Errorf("user ID is required for update")
+	}
+
+	// Retrieve existing user so we preserve fields that are not part of the update
+	existingUser, err := s.userRepo.GetUserByID(ctx, user.ID)
+	if err != nil {
+		return fmt.Errorf("failed to retrieve existing user: %w", err)
+	}
+
+	// Only update the editable fields: Name, Email, Class, Birthday
+	existingUser.Name = user.Name
+	existingUser.Email = user.Email
+	existingUser.Class = user.Class
+	existingUser.Birthday = user.Birthday
+
+	// If password provided, hash and update it; otherwise keep existing password
+	if user.Password != "" {
+		hashed, err := utils.HashPassword(user.Password)
+		if err != nil {
+			return fmt.Errorf("failed to hash password: %w", err)
+		}
+		existingUser.Password = hashed
+	}
+
+	// Delegate update to repository with merged data
+	if err := s.userRepo.UpdateUser(ctx, existingUser); err != nil {
+		return fmt.Errorf("service failed to update user: %w", err)
+	}
+	return nil
+}
+
+// UpdateUserProfile updates user's name and profile URL
+func (s *userServiceImpl) UpdateUserProfile(ctx context.Context, userID int64, name string, profileURL string) error {
+	if userID == 0 {
+		return fmt.Errorf("user ID is required for update")
+	}
+
+	// Get existing user
+	existingUser, err := s.userRepo.GetUserByID(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("failed to retrieve existing user: %w", err)
+	}
+
+	// Update only name and profile URL
+	if name != "" {
+		existingUser.Name = name
+	}
+	if profileURL != "" {
+		existingUser.ProfileURL = &profileURL
+	}
+
+	// Update in repository
+	if err := s.userRepo.UpdateUser(ctx, existingUser); err != nil {
+		return fmt.Errorf("service failed to update user profile: %w", err)
+	}
+	return nil
 }
